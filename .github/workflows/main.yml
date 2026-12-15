@@ -1,0 +1,102 @@
+
+name: Build REDLINE Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'REDLINE-Performance-2.11.16-Launcher-UI-Refresh.zip'
+      - '.github/workflows/build-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Gerar REDLINE EXE
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Baixar repositorio
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Extrair ZIP
+        id: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $zip = Join-Path $env:GITHUB_WORKSPACE 'REDLINE-Performance-2.11.16-Launcher-UI-Refresh.zip'
+          if (-not (Test-Path $zip)) {
+            throw 'Arquivo ZIP nao encontrado.'
+          }
+
+          $extract = Join-Path $env:RUNNER_TEMP 'REDLINE-SOURCE'
+          Expand-Archive -LiteralPath $zip -DestinationPath $extract -Force
+
+          $packageFile = Get-ChildItem -LiteralPath $extract -Filter 'package.json' -File -Recurse |
+            Where-Object {
+              $pkg = Get-Content $_.FullName -Raw | ConvertFrom-Json
+              $pkg.name -eq 'redline-performance' -and
+              $pkg.version -eq '2.11.16' -and
+              $pkg.scripts.'dist:win'
+            } | Select-Object -First 1
+
+          if (-not $packageFile) {
+            throw 'Projeto REDLINE valido nao encontrado no ZIP.'
+          }
+
+          $project = $packageFile.Directory.FullName
+          "project_dir=$project" >> $env:GITHUB_OUTPUT
+
+      - name: Instalar dependencias
+        shell: pwsh
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npm install --include=dev --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Falha ao instalar dependencias.' }
+
+      - name: Compilar aplicativo EXE
+        shell: pwsh
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npm run dist:win
+          if ($LASTEXITCODE -ne 0) { throw 'Falha na compilacao.' }
+
+      - name: Verificar EXE
+        shell: pwsh
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        run: |
+          $release = Join-Path $env:PROJECT_DIR 'release'
+          $exe = Get-ChildItem $release -Filter '*.exe' -File |
+            Where-Object { $_.Length -gt 1MB }
+
+          if (-not $exe) {
+            throw 'Nenhum EXE valido foi gerado.'
+          }
+
+          $exe | ForEach-Object {
+            Write-Host "Gerado: $($_.Name)"
+          }
+
+      - name: Disponibilizar EXE para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: REDLINE-Performance-2.11.16-Windows
+          path: ${{ steps.source.outputs.project_dir }}/release/*.exe
+          if-no-files-found: error
+          retention-days: 30
